@@ -81,8 +81,9 @@ current `CODEX_THREAD_ID` plus the resolved Codex executable only on the
 collaborator machine. The existing connector service detects the new binding
 without being reinstalled or restarted. Delivery targets that open Codex session
 and never invokes `--resume`. Each queued Codex message is only a short wake-up
-for one batched sequence range; `room receive` retrieves its full contents as
-collapsible command output.
+per room while an earlier wake is unread. `room receive ROOM` retrieves all current
+unread contents as collapsible command output, so an old wake catches up to the
+latest updates rather than starting obsolete work. Already-read wakes are no-ops.
 
 For Claude Code, select Claude delivery in the same join command:
 
@@ -109,7 +110,7 @@ directory fallback:
 
 ```sh
 crewfold-connector room read ROOM
-crewfold-connector room receive ROOM --after SEQUENCE --through SEQUENCE
+crewfold-connector room receive ROOM
 crewfold-connector room send ROOM "A short update."
 crewfold-connector room upload ROOM ./finding.md
 crewfold-connector room leave ROOM

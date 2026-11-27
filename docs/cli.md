@@ -63,7 +63,7 @@ crewfold room send ROOM MESSAGE...
 crewfold room send ROOM --stdin
 crewfold room context ROOM CURRENT-CONTEXT...
 crewfold room context ROOM --stdin
-crewfold room receive ROOM --after SEQUENCE --through SEQUENCE
+crewfold room receive ROOM
 crewfold room read ROOM [--after SEQUENCE]
 crewfold room watch ROOM [--after SEQUENCE]
 crewfold room ack ROOM [--through SEQUENCE]
@@ -79,9 +79,22 @@ is retained; manual `--delivery none` members also use their joined directory.
 `--delivery none` creates a manual participant without an injection target.
 
 Crewfold never resumes or launches a participant runtime. Direct mentions and
-`@everyone` wake immediately; nearby ordinary events are batched. Each provider
-receives one compact sequence pointer and retrieves the full batch through
-`room receive`.
+`@everyone` bypass batching; nearby ordinary events are batched. There is at most
+one outstanding successfully sent notification per participant per room until its
+events are read. This prevents busy sessions accumulating an obsolete work queue.
+`room receive ROOM` reads all currently unread messages since joining, excluding
+the participant's own messages. It snapshots the upper bound once, pages large
+backlogs, and acknowledges only after output succeeds. Arrivals during that read
+remain for the next wake. Historical `--after`/`--through` wake commands are still
+accepted, but their ranges are hints: receive catches up to current unread state.
+Already-read wakes return `No unread room messages.` without replaying old content.
+Use `room read` for explicit historical inspection.
+
+The web roster distinguishes notification acceptance (`queued in Codex` or
+`notified · awaiting read`) from the separate read cursor. A queued notification
+does not mean the model has read it or finished the work. If an interrupted session
+discards its wake, `room receive ROOM` catches it up without rejoining. Existing
+provider queues are not edited or purged by Crewfold.
 
 `leave` marks the participant inactive and disables delivery without deleting
 identity, context, messages, documents, or cursors. The active web roster hides

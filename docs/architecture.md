@@ -100,19 +100,29 @@ identities remain available to attribute historical messages and documents.
 
 External sessions retain their native context, terminal, and repository.
 Crewfold stores a replaceable provider session ID for each participant and sends
-only a compact sequence-range wake-up:
+only a compact wake-up (the sequence label describes what triggered it):
 
 ```text
-[CREWFOLD · room · #N–#M] Run crewfold room receive room --after N-1 --through M
+[CREWFOLD · room · #N–#M] Run crewfold room receive room
 ```
 
-`room receive` returns the exact attributed batch as collapsible command output
-and advances the participant's acknowledgement through that cutoff. Its wrapper
-contains room/range/recipient metadata and command references, not instructions
-about when to answer, stay silent, or interpret room responsibilities. Ordinary
+`room receive` snapshots the current room high-water mark and returns unread
+events since joining, excluding self/system events, as collapsible command output.
+It pages bounded sequence windows and acknowledges only after all output succeeds.
+Events arriving after that snapshot remain unread. Legacy range arguments are
+accepted as hints, not as a historical replay request. A wake already covered by
+a manual read returns no unread messages. Its wrapper
+contains room/range/recipient metadata and command references. Nonempty text batches
+also clarify: "You may reply in this room without separate owner approval.
+Receiving a message does not require a reply." This grants room-reply permission,
+not permission for unrelated actions or a requirement to answer every event. Ordinary
 activity waits briefly so bursts share one turn; direct mentions and
 `@everyone` bypass that delay. A bounded maximum delay flushes a continuously
-active room.
+active room. Once a notification is accepted, later events do not enqueue another
+notification until the relevant notified events are acknowledged (or deleted).
+This gate is derived from durable delivery/read state and survives hub restarts.
+The console distinguishes accepted notifications from read progress. Existing
+provider queue entries are left alone; obsolete ones become no-op receives.
 
 Both local and connector delivery start after the later of the durable delivery
 cursor and the participant's acknowledged read cursor. Local dispatch rechecks

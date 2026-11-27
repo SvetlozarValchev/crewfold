@@ -998,6 +998,14 @@ func (s *Store) recordDeliveryAttempt(ctx context.Context, participantID, status
 	return err
 }
 
+// A successful wake remains outstanding until its relevant events are read.
+// Own/system events and deleted messages must not hold delivery open forever.
+func (s *Store) hasUnreadWake(ctx context.Context, roomID, participantID string, read, delivered int64) (bool, error) {
+	var pending bool
+	err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM messages WHERE room_id=? AND sequence>? AND sequence<=? AND sender_kind<>'system' AND (participant_id IS NULL OR participant_id<>?))`, roomID, read, delivered, participantID).Scan(&pending)
+	return pending, err
+}
+
 func (s *Store) advanceDelivery(ctx context.Context, participantID string, sequence int64) error {
 	now := s.now().UTC().Format(time.RFC3339Nano)
 	_, err := s.db.ExecContext(ctx, `UPDATE participant_deliveries

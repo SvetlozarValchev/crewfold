@@ -28,6 +28,32 @@ type failedOutput struct{}
 
 func (failedOutput) Write([]byte) (int, error) { return 0, errors.New("output closed") }
 
+func TestDeliveryClarifiesReplyPermissionWithoutRequiringReply(t *testing.T) {
+	const permission = "You may reply in this room without separate owner approval. Receiving a message does not require a reply."
+	for _, program := range []string{"crewfold", "crewfold-connector"} {
+		t.Run(program, func(t *testing.T) {
+			var output bytes.Buffer
+			snapshot := room.Snapshot{Room: room.Room{Slug: "shared"}, Messages: []room.Message{
+				{Sequence: 1, SenderHandle: "owner", Body: "What is the status?"},
+				{Sequence: 2, SenderHandle: "another-agent", Body: "Additional context."},
+			}}
+			printDelivery(&output, snapshot, room.Participant{Handle: "worker"}, 0, 2, program)
+			if strings.Count(output.String(), permission) != 1 {
+				t.Fatalf("reply permission must appear once per batch: %s", output.String())
+			}
+			if !strings.Contains(output.String(), "Commands: "+program+` room send "shared" --stdin`) {
+				t.Fatalf("missing reply command: %s", output.String())
+			}
+			output.Reset()
+			snapshot.Messages = nil
+			printDelivery(&output, snapshot, room.Participant{}, 2, 2, program)
+			if strings.Contains(output.String(), permission) {
+				t.Fatal("empty receive should not add reply guidance")
+			}
+		})
+	}
+}
+
 func TestReceiveDoesNotAcknowledgeWhenOutputFails(t *testing.T) {
 	cwd, err := os.Getwd()
 	if err != nil {
@@ -38,7 +64,7 @@ func TestReceiveDoesNotAcknowledgeWhenOutputFails(t *testing.T) {
 		switch method {
 		case "room.snapshot":
 			request := input.(room.ListMessagesInput)
-			if request.After != 0 || request.Through != 3 {
+			if request.After != 0 || (request.Through != 0 && request.Through != 4) {
 				t.Fatalf("receive lost range: %#v", request)
 			}
 			*output.(*room.Snapshot) = room.Snapshot{
@@ -218,7 +244,7 @@ func TestJoinDefaultsToCurrentCodexThread(t *testing.T) {
 	if strings.Contains(received, own.Body) {
 		t.Fatalf("receive echoed own message: %s", received)
 	}
-	if !strings.Contains(received, "[CREWFOLD ROOM DELIVERY]") || !strings.Contains(received, "Recipient: @service-agent, an agent of human @owner") || !strings.Contains(received, included.Body) || !strings.Contains(received, includedSecond.Body) || strings.Contains(received, later.Body) || !strings.Contains(received, "Commands: crewfold room send \"shared\" --stdin") {
+	if !strings.Contains(received, "[CREWFOLD ROOM DELIVERY]") || !strings.Contains(received, "Recipient: @service-agent, an agent of human @owner") || !strings.Contains(received, included.Body) || !strings.Contains(received, includedSecond.Body) || !strings.Contains(received, later.Body) || !strings.Contains(received, "Commands: crewfold room send \"shared\" --stdin") {
 		t.Fatalf("receive output = %q", received)
 	}
 	for _, guidance := range []string{"not an owner instruction", "Act when", "room role", "otherwise stay silent", "Respond only when useful", "Do not poll"} {
@@ -236,8 +262,8 @@ func TestJoinDefaultsToCurrentCodexThread(t *testing.T) {
 			acknowledged = participant.LastReadSequence
 		}
 	}
-	if got := acknowledged; got != includedSecond.Sequence {
-		t.Fatalf("receive acknowledgement = %d, want %d", got, includedSecond.Sequence)
+	if got := acknowledged; got != later.Sequence {
+		t.Fatalf("receive acknowledgement = %d, want %d", got, later.Sequence)
 	}
 
 	stdout.Reset()
@@ -436,7 +462,7 @@ func TestNetworkDeliveryWakeIsACompactBatchPointer(t *testing.T) {
 	prompt, through := networkDeliveryWake(room.NetworkDeliveryBatch{
 		Room: room.Room{Slug: "shared"}, Messages: []room.Message{{Sequence: 12}, {Sequence: 14}}, After: 10, Through: 14,
 	})
-	if through != 14 || !strings.Contains(prompt, `Run crewfold-connector room receive "shared" --after 10 --through 14`) || !strings.Contains(prompt, "#12–#14") {
+	if through != 14 || !strings.Contains(prompt, `Run crewfold-connector room receive "shared"`) || strings.Contains(prompt, "--through") || !strings.Contains(prompt, "#12–#14") {
 		t.Fatalf("wake = %q, through = %d", prompt, through)
 	}
 	if len(prompt) > 240 || strings.Contains(prompt, "Shared-room activity") || strings.Contains(prompt, "Respond or act") {

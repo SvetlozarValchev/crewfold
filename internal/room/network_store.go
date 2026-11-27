@@ -593,6 +593,11 @@ func (s *Store) NetworkDeliveryBatch(ctx context.Context, deviceID, participantI
 	// Manual reads/receives may already have acknowledged past a stale relay
 	// cursor. Keep genuinely unread events, but do not replay acknowledged ones.
 	after := max(binding.LastDeliveredSequence, participant.LastReadSequence)
+	if pending, err := s.hasUnreadWake(ctx, room.ID, participant.ID, participant.LastReadSequence, binding.LastDeliveredSequence); err != nil {
+		return NetworkDeliveryBatch{}, err
+	} else if pending && binding.Status == "delivered" {
+		return NetworkDeliveryBatch{Room: room, Participant: participant, After: after, Through: after}, nil
+	}
 	messages, err := s.messages(ctx, room.ID, after, 100)
 	if err != nil {
 		return NetworkDeliveryBatch{}, err
@@ -616,7 +621,7 @@ func (s *Store) NetworkDeliveryBatch(ctx context.Context, deviceID, participantI
 }
 
 func (s *Store) RecordNetworkDelivery(ctx context.Context, deviceID string, input NetworkDeliveryResultInput) (NetworkBinding, error) {
-	binding, _, room, err := s.NetworkBinding(ctx, deviceID, input.ParticipantID)
+	binding, participant, room, err := s.NetworkBinding(ctx, deviceID, input.ParticipantID)
 	if err != nil {
 		return NetworkBinding{}, err
 	}
@@ -634,7 +639,18 @@ func (s *Store) RecordNetworkDelivery(ctx context.Context, deviceID string, inpu
 	}
 	now := s.now().UTC().Format(time.RFC3339Nano)
 	if status == "delivered" {
-		_, err = s.db.ExecContext(ctx, `UPDATE network_participant_bindings SET status='delivered',last_delivered_sequence=MAX(last_delivered_sequence,?),last_attempt_at=?,last_delivered_at=?,error='',updated_at=? WHERE participant_id=? AND device_id=?`, through, now, now, now, input.ParticipantID, deviceID)
+		// A receive can acknowledge the wake before its delivery report arrives.
+		// Still record actual notification acceptance; only silent own/system
+		// cursor advancement leaves notification status unchanged.
+		relevant, queryErr := s.hasUnreadWake(ctx, room.ID, participant.ID, binding.LastDeliveredSequence, through)
+		if queryErr != nil {
+			return NetworkBinding{}, queryErr
+		}
+		if !relevant {
+			_, err = s.db.ExecContext(ctx, `UPDATE network_participant_bindings SET last_delivered_sequence=MAX(last_delivered_sequence,?) WHERE participant_id=? AND device_id=?`, through, input.ParticipantID, deviceID)
+		} else {
+			_, err = s.db.ExecContext(ctx, `UPDATE network_participant_bindings SET status='delivered',last_delivered_sequence=MAX(last_delivered_sequence,?),last_attempt_at=?,last_delivered_at=?,error='',updated_at=? WHERE participant_id=? AND device_id=?`, through, now, now, now, input.ParticipantID, deviceID)
+		}
 	} else {
 		_, err = s.db.ExecContext(ctx, `UPDATE network_participant_bindings SET status=?,last_attempt_at=?,error=?,updated_at=? WHERE participant_id=? AND device_id=?`, status, now, detail, now, input.ParticipantID, deviceID)
 	}

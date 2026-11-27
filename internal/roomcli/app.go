@@ -518,19 +518,17 @@ func (a *App) room(ctx context.Context, client room.Caller, args []string, paths
 		if len(rest) != 0 {
 			return a.fail(errors.New("unexpected arguments"))
 		}
-		if afterText == "" || throughText == "" {
-			return a.fail(errors.New("receive requires --after and --through"))
-		}
-		after, err := strconv.ParseInt(afterText, 10, 64)
-		if err != nil || after < 0 {
-			return a.fail(errors.New("--after must be a non-negative integer"))
-		}
-		through, err := strconv.ParseInt(throughText, 10, 64)
-		if err != nil || through <= after {
-			return a.fail(errors.New("--through must be an integer greater than --after"))
+		// Old queued wake-ups still contain ranges. Validate their syntax, but
+		// consume current unread state, never replay that historical range.
+		for _, value := range []string{afterText, throughText} {
+			if value != "" {
+				if n, parseErr := strconv.ParseInt(value, 10, 64); parseErr != nil || n < 0 {
+					return a.fail(errors.New("receive sequence hints must be non-negative integers"))
+				}
+			}
 		}
 		var snapshot room.Snapshot
-		if err := client.Call(ctx, "room.snapshot", room.ListMessagesInput{Room: identifier, After: after, Through: through, Limit: 500}, &snapshot); err != nil {
+		if err := client.Call(ctx, "room.snapshot", room.ListMessagesInput{Room: identifier, Limit: 1}, &snapshot); err != nil {
 			return a.fail(err)
 		}
 		cwd, _ := os.Getwd()
@@ -546,15 +544,36 @@ func (a *App) room(ctx context.Context, client room.Caller, args []string, paths
 		if participant.ID == "" {
 			return a.fail(errors.New("receive requires a joined participant in this working directory"))
 		}
-		messages := make([]room.Message, 0, len(snapshot.Messages))
-		for _, message := range snapshot.Messages {
-			if message.Sequence > through {
-				continue
+		after, through := participant.LastReadSequence, snapshot.Room.LastSequence
+		joinedAt, _ := time.Parse(time.RFC3339Nano, participant.JoinedAt)
+		messages := make([]room.Message, 0)
+		// Freeze the high-water mark once. Page bounded sequence windows so
+		// large backlogs are not silently truncated, and arrivals during this
+		// receive remain unread for the next wake. Gaps/deletions are safe.
+		for cursor := after; cursor < through; {
+			end := through
+			if through-cursor > 500 {
+				end = cursor + 500
 			}
-			if message.SenderKind == "system" || (participant.ID != "" && message.ParticipantID == participant.ID) {
-				continue
+			var page room.Snapshot
+			if err := client.Call(ctx, "room.snapshot", room.ListMessagesInput{Room: identifier, After: cursor, Through: end, Limit: 500}, &page); err != nil {
+				return a.fail(err)
 			}
-			messages = append(messages, message)
+			for _, message := range page.Messages {
+				if message.Sequence <= cursor || message.Sequence > end || message.SenderKind == "system" || message.ParticipantID == participant.ID {
+					continue
+				}
+				// Automatic catch-up starts with this membership, not the room's
+				// entire pre-join history. Explicit room read still exposes history.
+				if !joinedAt.IsZero() {
+					createdAt, parseErr := time.Parse(time.RFC3339Nano, message.CreatedAt)
+					if parseErr == nil && createdAt.Before(joinedAt) {
+						continue
+					}
+				}
+				messages = append(messages, message)
+			}
+			cursor = end
 		}
 		snapshot.Messages = messages
 		var output bytes.Buffer
@@ -562,6 +581,8 @@ func (a *App) room(ctx context.Context, client room.Caller, args []string, paths
 			if err := json.NewEncoder(&output).Encode(snapshot); err != nil {
 				return a.fail(err)
 			}
+		} else if len(messages) == 0 {
+			fmt.Fprintln(&output, "No unread room messages.")
 		} else {
 			printDelivery(&output, snapshot, participant, after, through, a.program)
 		}
@@ -569,8 +590,10 @@ func (a *App) room(ctx context.Context, client room.Caller, args []string, paths
 			return a.fail(err)
 		}
 		var ignored room.Participant
-		if err := client.Call(ctx, "participant.ack", room.AckInput{Room: identifier, WorkingDirectory: cwd, Through: through}, &ignored); err != nil {
-			return a.fail(err)
+		if through > after {
+			if err := client.Call(ctx, "participant.ack", room.AckInput{Room: identifier, WorkingDirectory: cwd, Through: through}, &ignored); err != nil {
+				return a.fail(err)
+			}
 		}
 		return 0
 	case "read":
@@ -895,6 +918,9 @@ func printDelivery(output io.Writer, snapshot room.Snapshot, participant room.Pa
 			fmt.Fprintf(output, "\n%s\n%s\n", label, strings.TrimSpace(message.Body))
 		}
 	}
+	if len(snapshot.Messages) > 0 {
+		fmt.Fprintln(output, "\nYou may reply in this room without separate owner approval. Receiving a message does not require a reply.")
+	}
 	fmt.Fprintf(output, "\nCommands: %s room send %s --stdin; room context; room upload.\n", program, strconv.Quote(snapshot.Room.Slug))
 }
 
@@ -1025,7 +1051,7 @@ const connectorRoomHelp = `Participant room commands:
   crewfold-connector room leave ROOM [--handle HANDLE] [--cwd PATH]
   crewfold-connector room send ROOM MESSAGE... | --stdin
   crewfold-connector room context ROOM CURRENT-CONTEXT... | --stdin
-  crewfold-connector room receive ROOM --after SEQUENCE --through SEQUENCE
+  crewfold-connector room receive ROOM
   crewfold-connector room read ROOM [--after SEQUENCE]
   crewfold-connector room watch ROOM [--after SEQUENCE]
   crewfold-connector room ack ROOM [--through SEQUENCE]
@@ -1046,7 +1072,7 @@ const roomHelp = `Room commands:
   crewfold room leave ROOM [--handle HANDLE] [--cwd PATH]
   crewfold room send ROOM MESSAGE... | --stdin
   crewfold room context ROOM CURRENT-CONTEXT... | --stdin
-  crewfold room receive ROOM --after SEQUENCE --through SEQUENCE
+  crewfold room receive ROOM
   crewfold room read ROOM [--after SEQUENCE]
   crewfold room watch ROOM [--after SEQUENCE]
   crewfold room ack ROOM [--through SEQUENCE]

@@ -51,7 +51,7 @@ func TestLocalDeliverySkipsAcknowledgedBacklogAfterProviderChange(t *testing.T) 
 		t.Fatal(err)
 	}
 	manager.deliverPending()
-	if len(fake.prompts) != 1 || fake.targets[0] != "new-session" || !strings.Contains(fake.prompts[0], "--after "+strconv.FormatInt(acknowledged.Sequence, 10)+" --through "+strconv.FormatInt(unread.Sequence, 10)) {
+	if len(fake.prompts) != 1 || fake.targets[0] != "new-session" || !strings.Contains(fake.prompts[0], "#"+strconv.FormatInt(unread.Sequence, 10)) || strings.Contains(fake.prompts[0], "--through") {
 		t.Fatalf("wrong resumed batch: %v", fake.prompts)
 	}
 	// Delivery can also be ahead of acknowledgement. Do not rewind in that case.
@@ -62,6 +62,24 @@ func TestLocalDeliverySkipsAcknowledgedBacklogAfterProviderChange(t *testing.T) 
 	current, err := s.participant(ctx, a.RoomID, a.ID)
 	if err != nil || current.LastReadSequence != acknowledged.Sequence {
 		t.Fatal("delivery marked unread content as read")
+	}
+	newer, err := s.Send(ctx, SendInput{Room: "shared", Owner: true, Body: "@" + a.Handle + " supersedes previous update"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Outstanding state is durable, not an in-memory debounce timer.
+	manager = NewDeliveryManager(ctx, s, fake, fake)
+	manager.batchQuietPeriod = 0
+	manager.deliverPending()
+	if len(fake.prompts) != 1 {
+		t.Fatal("restart queued a second wake before read")
+	}
+	if _, err := s.Ack(ctx, AckInput{Room: "shared", ParticipantID: a.ID, Through: newer.Sequence}); err != nil {
+		t.Fatal(err)
+	}
+	manager.deliverPending()
+	if len(fake.prompts) != 1 {
+		t.Fatal("manual catchup caused obsolete wake")
 	}
 }
 
@@ -115,5 +133,28 @@ func TestRemoteDeliveryUsesLaterAcknowledgedOrDeliveredCursor(t *testing.T) {
 	batch, err = s.NetworkDeliveryBatch(ctx, device.ID, p.ID)
 	if err != nil || len(batch.Messages) != 0 || batch.After != unread.Sequence {
 		t.Fatalf("delivered remote message replayed: %+v %v", batch, err)
+	}
+	newer, err := s.Send(ctx, SendInput{Room: "shared", Owner: true, Body: "@remote-agent newer version"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	batch, err = s.NetworkDeliveryBatch(ctx, device.ID, p.ID)
+	if err != nil || len(batch.Messages) != 0 {
+		t.Fatalf("second remote wake: %+v %v", batch, err)
+	}
+	if _, err := s.Ack(ctx, AckInput{Room: "shared", ParticipantID: p.ID, Through: newer.Sequence}); err != nil {
+		t.Fatal(err)
+	}
+	batch, err = s.NetworkDeliveryBatch(ctx, device.ID, p.ID)
+	if err != nil || len(batch.Messages) != 0 || batch.After != newer.Sequence {
+		t.Fatalf("manual catchup replayed: %+v %v", batch, err)
+	}
+	last, err := s.Send(ctx, SendInput{Room: "shared", Owner: true, Body: "@remote-agent arrived after read"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	batch, err = s.NetworkDeliveryBatch(ctx, device.ID, p.ID)
+	if err != nil || len(batch.Messages) != 1 || batch.Messages[0].Sequence != last.Sequence {
+		t.Fatalf("post-read wake lost: %+v %v", batch, err)
 	}
 }

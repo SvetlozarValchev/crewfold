@@ -35,7 +35,7 @@ type Participant struct {
 
 // ParticipantDelivery is the durable route Crewfold uses to notify an
 // independently run participant. It is separate from the participant's room
-// acknowledgement cursor: delivery means Codex received a visible prompt,
+// acknowledgement cursor: delivery means the provider accepted a notification,
 // while acknowledgement means the participant consumed canonical room state.
 type ParticipantDelivery struct {
 	Kind                  string `json:"kind"`

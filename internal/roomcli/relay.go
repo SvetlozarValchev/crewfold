@@ -340,7 +340,7 @@ func networkDeliveryWake(batch room.NetworkDeliveryBatch) (string, int64) {
 		}
 		sequence = "#" + strconv.FormatInt(first, 10) + "–#" + strconv.FormatInt(batch.Through, 10)
 	}
-	return fmt.Sprintf("[CREWFOLD · %s · %s] Run crewfold-connector room receive %s --after %d --through %d", batch.Room.Slug, sequence, strconv.Quote(batch.Room.Slug), batch.After, batch.Through), batch.Through
+	return fmt.Sprintf("[CREWFOLD · %s · %s] Run crewfold-connector room receive %s", batch.Room.Slug, sequence, strconv.Quote(batch.Room.Slug)), batch.Through
 }
 
 func waitContext(ctx context.Context, delay time.Duration) {

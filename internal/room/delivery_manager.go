@@ -103,6 +103,9 @@ func (m *DeliveryManager) deliver(route deliveryRoute) {
 	if err != nil || current.Status != "joined" || current.Delivery == nil || current.Delivery.Kind != route.Delivery.Kind || current.Delivery.Target != route.Delivery.Target {
 		return
 	}
+	if pending, err := m.store.hasUnreadWake(m.ctx, route.Room.ID, current.ID, current.LastReadSequence, current.Delivery.LastDeliveredSequence); err != nil || (pending && current.Delivery.Status == "delivered") {
+		return
+	}
 	route.Delivery.LastDeliveredSequence = max(current.Delivery.LastDeliveredSequence, current.LastReadSequence)
 	messages, err := m.store.messages(m.ctx, route.Room.ID, route.Delivery.LastDeliveredSequence, 100)
 	if err != nil || len(messages) == 0 {
@@ -136,7 +139,9 @@ func (m *DeliveryManager) deliver(route deliveryRoute) {
 		}
 	}
 	if firstRelevantSequence == 0 {
-		_ = m.store.advanceDelivery(m.ctx, route.Participant.ID, latest)
+		// Skipping own/system events is not a notification and must not turn
+		// a join baseline into an outstanding wake.
+		_, _ = m.store.db.ExecContext(m.ctx, `UPDATE participant_deliveries SET last_delivered_sequence=MAX(last_delivered_sequence,?) WHERE participant_id=?`, latest, route.Participant.ID)
 		return
 	}
 	if !directlyAddressed && shouldWaitForRoomBatch(m.store.now(), firstRelevantAt, lastRelevantAt, m.batchQuietPeriod, m.maximumBatchDelay) {
@@ -168,7 +173,7 @@ func (m *DeliveryManager) prompt(route deliveryRoute, firstSequence, lastSequenc
 	if firstSequence != lastSequence {
 		sequence = fmt.Sprintf("#%d–#%d", firstSequence, lastSequence)
 	}
-	return fmt.Sprintf("[CREWFOLD · %s · %s] Run crewfold room receive %s --after %d --through %d", route.Room.Slug, sequence, strconv.Quote(route.Room.Slug), route.Delivery.LastDeliveredSequence, through)
+	return fmt.Sprintf("[CREWFOLD · %s · %s] Run crewfold room receive %s", route.Room.Slug, sequence, strconv.Quote(route.Room.Slug))
 }
 
 func messageNeedsImmediateDelivery(body, handle string) bool {

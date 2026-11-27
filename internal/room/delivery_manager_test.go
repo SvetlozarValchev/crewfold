@@ -71,7 +71,7 @@ func TestCodexDeliveryIsDurableAndRebindsTheSameParticipant(t *testing.T) {
 		t.Fatal(err)
 	}
 	manager.deliverPending()
-	if len(runtime.prompts) != 1 || runtime.targets[0] != "thread-one" || !strings.Contains(runtime.prompts[0], `Run crewfold room receive "shared" --after 0 --through `+strconv.FormatInt(message.Sequence, 10)) || strings.Contains(runtime.prompts[0], "compare the interface contract") || strings.Contains(runtime.prompts[0], "directly, collectively") || strings.Contains(runtime.prompts[0], "--socket") || len(runtime.prompts[0]) > 160 {
+	if len(runtime.prompts) != 1 || runtime.targets[0] != "thread-one" || !strings.Contains(runtime.prompts[0], `Run crewfold room receive "shared"`) || strings.Contains(runtime.prompts[0], "compare the interface contract") || strings.Contains(runtime.prompts[0], "directly, collectively") || strings.Contains(runtime.prompts[0], "--socket") || len(runtime.prompts[0]) > 160 {
 		t.Fatalf("unexpected delivery: targets=%#v prompts=%#v", runtime.targets, runtime.prompts)
 	}
 	snapshot, err := store.Snapshot(ctx, "shared", 0, 50)
@@ -178,27 +178,33 @@ func TestCodexDeliveryBatchesBurstsAndBypassesDelayForMentions(t *testing.T) {
 
 	current = current.Add(5 * time.Second)
 	manager.deliverPending()
-	if len(runtime.prompts) != 1 || !strings.Contains(runtime.prompts[0], `receive "batched" --after 0 --through `+strconv.FormatInt(second.Sequence, 10)) || strings.Contains(runtime.prompts[0], "first nearby update") || strings.Contains(runtime.prompts[0], "All agents need") || len(runtime.prompts[0]) > 240 {
+	if len(runtime.prompts) != 1 || !strings.Contains(runtime.prompts[0], `receive "batched"`) || strings.Contains(runtime.prompts[0], "first nearby update") || strings.Contains(runtime.prompts[0], "All agents need") || len(runtime.prompts[0]) > 240 {
 		t.Fatalf("quiet burst was not delivered as one prompt: %#v", runtime.prompts)
 	}
 
 	current = current.Add(time.Second)
+	if _, err := store.Ack(ctx, AckInput{Room: "batched", WorkingDirectory: agentDirectory, Through: second.Sequence}); err != nil {
+		t.Fatal(err)
+	}
 	direct, err := store.Send(ctx, SendInput{Room: "batched", WorkingDirectory: senderDirectory, Body: "@agent check this now"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	manager.deliverPending()
-	if len(runtime.prompts) != 2 || !strings.Contains(runtime.prompts[1], `--after `+strconv.FormatInt(second.Sequence, 10)+` --through `+strconv.FormatInt(direct.Sequence, 10)) || strings.Contains(runtime.prompts[1], "check this now") {
+	if len(runtime.prompts) != 2 || !strings.Contains(runtime.prompts[1], "#"+strconv.FormatInt(direct.Sequence, 10)) || strings.Contains(runtime.prompts[1], "check this now") {
 		t.Fatalf("direct mention did not bypass batching: %#v", runtime.prompts)
 	}
 
 	current = current.Add(time.Second)
+	if _, err := store.Ack(ctx, AckInput{Room: "batched", WorkingDirectory: agentDirectory, Through: direct.Sequence}); err != nil {
+		t.Fatal(err)
+	}
 	broadcast, err := store.Send(ctx, SendInput{Room: "batched", WorkingDirectory: senderDirectory, Body: "@everyone report current state"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	manager.deliverPending()
-	if len(runtime.prompts) != 3 || !strings.Contains(runtime.prompts[2], `--after `+strconv.FormatInt(direct.Sequence, 10)+` --through `+strconv.FormatInt(broadcast.Sequence, 10)) || strings.Contains(runtime.prompts[2], "report current state") {
+	if len(runtime.prompts) != 3 || !strings.Contains(runtime.prompts[2], "#"+strconv.FormatInt(broadcast.Sequence, 10)) || strings.Contains(runtime.prompts[2], "report current state") {
 		t.Fatalf("broadcast mention did not bypass batching: %#v", runtime.prompts)
 	}
 }
@@ -243,7 +249,7 @@ func TestDeliveryCutoffDoesNotConsumeMessagesArrivingDuringInjection(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(runtime.prompts) != 1 || !strings.Contains(runtime.prompts[0], `--through `+strconv.FormatInt(first.Sequence, 10)) || strings.Contains(runtime.prompts[0], strconv.FormatInt(during.Sequence, 10)) {
+	if len(runtime.prompts) != 1 || strings.Contains(runtime.prompts[0], "--through") || strings.Contains(runtime.prompts[0], strconv.FormatInt(during.Sequence, 10)) {
 		t.Fatalf("first wake crossed its fixed cutoff: %#v", runtime.prompts)
 	}
 	state, err := store.Snapshot(ctx, "cutoff", 0, 50)
@@ -255,10 +261,20 @@ func TestDeliveryCutoffDoesNotConsumeMessagesArrivingDuringInjection(t *testing.
 	}
 
 	manager.deliverPending()
-	if len(runtime.prompts) != 2 || !strings.Contains(runtime.prompts[1], `--after `+strconv.FormatInt(first.Sequence, 10)+` --through `+strconv.FormatInt(during.Sequence, 10)) {
+	if len(runtime.prompts) != 1 {
+		t.Fatal("queued another wake before the first was read")
+	}
+	if _, err := store.Ack(ctx, AckInput{Room: "cutoff", ParticipantID: receiver.ID, Through: first.Sequence}); err != nil {
+		t.Fatal(err)
+	}
+	manager.deliverPending()
+	if len(runtime.prompts) != 2 || !strings.Contains(runtime.prompts[1], "#"+strconv.FormatInt(during.Sequence, 10)) {
 		t.Fatalf("message arriving during injection was not delivered next: %#v", runtime.prompts)
 	}
 
+	if _, err := store.Ack(ctx, AckInput{Room: "cutoff", ParticipantID: receiver.ID, Through: during.Sequence}); err != nil {
+		t.Fatal(err)
+	}
 	own, err := store.Send(ctx, SendInput{Room: "cutoff", WorkingDirectory: receiverDirectory, Body: "receiver's own update"})
 	if err != nil {
 		t.Fatal(err)

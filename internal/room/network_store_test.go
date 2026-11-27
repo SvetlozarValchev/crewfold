@@ -128,6 +128,9 @@ func TestNetworkEnrollmentParticipantAndDurableDelivery(t *testing.T) {
 	if _, err := store.RecordNetworkDelivery(ctx, device.ID, NetworkDeliveryResultInput{ParticipantID: participant.ID, Through: identityBatch.Through, Status: "delivered"}); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := store.Ack(ctx, AckInput{Room: created.Room.ID, ParticipantID: participant.ID, Through: identityBatch.Through}); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := store.JoinNetworkParticipant(ctx, device, JoinInput{
 		Room: created.Room.Slug, Handle: "alice", WorkingDirectory: "/home/alice/conflict", Delivery: "none",
 	}); err == nil || !strings.Contains(err.Error(), "human collaborator") {
@@ -151,6 +154,9 @@ func TestNetworkEnrollmentParticipantAndDurableDelivery(t *testing.T) {
 	reply, err := store.Send(ctx, SendInput{Room: created.Room.ID, ParticipantID: participant.ID, Body: "Current result is ready."})
 	if err != nil || reply.SenderHandle != participant.Handle {
 		t.Fatalf("remote reply = %#v, %v", reply, err)
+	}
+	if _, err := store.Ack(ctx, AckInput{Room: created.Room.ID, ParticipantID: participant.ID, Through: ownerMessage.Sequence}); err != nil {
+		t.Fatal(err)
 	}
 	ownBatch, err := store.NetworkDeliveryBatch(ctx, device.ID, participant.ID)
 	if err != nil || len(ownBatch.Messages) != 0 || ownBatch.Through != reply.Sequence {
